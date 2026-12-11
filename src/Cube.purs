@@ -85,6 +85,12 @@ tenDegInRad = oneDegInRad * 10.0
 accelerateBy :: Number
 accelerateBy = oneDegInRad * 50.0
 
+speedIncFactor :: Number
+speedIncFactor = 1.2
+
+speedDecFactor :: Number
+speedDecFactor = 0.8
+
 dampenPercent :: Number
 dampenPercent = 1.0 - (0.9 / frameRate) -- 10% per second
 
@@ -128,8 +134,9 @@ data Query a = Tick a | Other a
 
 -- Events
 data Action
-  = DecAngVelocity Axis
-  | IncAngVelocity Axis
+  = IncAngVelocity Axis
+  | IncSpeed
+  | DecSpeed
   | Reverse
 
 -- Should be the function to render the cube 
@@ -158,9 +165,10 @@ cubes =
 
         handleAction :: Action -> H.HalogenM State Action () output m Unit
         handleAction query = case query of
-            DecAngVelocity axis -> H.modify_ \state -> state
             IncAngVelocity axis -> runFunction  (\c -> incAngVelocity axis c)
-            Reverse -> H.modify_ reverseDirection
+            IncSpeed -> runFunction  (\c -> incSpeed c)
+            DecSpeed -> runFunction  (\c -> decSpeed c)
+            Reverse -> H.modify_ reverseCube
 
         handleQuery :: forall m a message. Query a -> H.HalogenM State Action () message m (Maybe a)
         handleQuery = case _ of
@@ -170,17 +178,39 @@ cubes =
           Other a -> 
             pure (Just a)
 
--- function to change the velocity of the cube along a given axis , can be used for vel++ and vel--      
+-- function to change the velocity of the cube along a given axis
 incAngVelocity :: Axis -> Cube -> Cube
-incAngVelocity axis c = do 
+incAngVelocity axis c = do
   let {xa, ya, za} = c.angVel
   case axis of
     X -> c { angVel { xa = xa + accelerateBy } }
     Y -> c { angVel { ya = ya + accelerateBy } }
     Z -> c { angVel { za = za + accelerateBy } }
 
-reverseDirection :: Cube -> Cube
-reverseDirection c =
+-- increases the overall speed while preserving the relative velocities of all three axes
+incSpeed :: Cube -> Cube
+incSpeed c = do
+  let {xa, ya, za} = c.angVel
+  c { angVel
+        { xa = xa * speedIncFactor
+        , ya = ya * speedIncFactor
+        , za = za * speedIncFactor
+        }
+    }
+
+-- decreases the overall speed while preserving the relative velocities of all three axes
+decSpeed :: Cube -> Cube
+decSpeed c = do
+  let {xa, ya, za} = c.angVel
+  c { angVel
+        { xa = xa * speedDecFactor
+        , ya = ya * speedDecFactor
+        , za = za * speedDecFactor
+        }
+    }
+
+reverseCube :: Cube -> Cube
+reverseCube c =
   c { forward = not c.forward }
 
 -- generates the new cube based on the change in rotation and angular velocity, should be called every frame 
@@ -203,15 +233,15 @@ tick c = do
   let angVel = c.angVel
       {vertices, edges} = c.shape
 
-      directionFactor =
+      direction =
         if c.forward then 1.0 else -1.0
 
       frameAngle = anglePerFrame angVel
 
       directedAngle =
-        { xa: frameAngle.xa * directionFactor
-        , ya: frameAngle.ya * directionFactor
-        , za: frameAngle.za * directionFactor
+        { xa: frameAngle.xa * direction
+        , ya: frameAngle.ya * direction
+        , za: frameAngle.za * direction
         }
 
       newShape =
@@ -263,7 +293,6 @@ dampenAngVelocity {xa, ya, za} =
     dampen :: Number -> Number
     dampen ang = ang * dampenPercent -- Basics.max 0 (ang-drpf)
 
-
 ---------------------------------------------------------------------------------------
 
 renderView :: forall m. Cube -> H.ComponentHTML Action () m
@@ -275,7 +304,9 @@ renderView state = let
         [ renderButton "rotX++" (IncAngVelocity X)
         , renderButton "rotY++" (IncAngVelocity Y)
         , renderButton "rotZ++" (IncAngVelocity Z)
-        , renderButton "Reverse" (Reverse)
+        , renderButton "Reverse" Reverse
+        , renderButton "speed++" IncSpeed
+        , renderButton "speed--" DecSpeed
         ]
         <>
         [ SE.svg
