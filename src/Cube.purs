@@ -16,7 +16,9 @@ import Math (cos, sin)
 import Halogen.Svg.Attributes as SA
 import Halogen.Svg.Elements as SE
 
--- Core Types
+-- Core Types 
+
+-- Data types used for creating the cube
 type Distance = Number
 
 type Angle = Number
@@ -59,6 +61,8 @@ data Axis = X | Y | Z
 type State = Cube
 
 -- Values
+
+-- Fixed values and constants for calculations
 
 viewBoxSize :: Number
 viewBoxSize = 600.0
@@ -126,8 +130,9 @@ data Query a = Tick a | Other a
 data Action
   = DecAngVelocity Axis
   | IncAngVelocity Axis
+  | Reverse
 
-
+-- Should be the function to render the cube 
 cubes :: forall query input output m. H.Component Query input output m
 cubes =
     H.mkComponent
@@ -155,6 +160,7 @@ cubes =
         handleAction query = case query of
             DecAngVelocity axis -> H.modify_ \state -> state
             IncAngVelocity axis -> runFunction  (\c -> incAngVelocity axis c)
+            Reverse -> H.modify_ reverseDirection
 
         handleQuery :: forall m a message. Query a -> H.HalogenM State Action () message m (Maybe a)
         handleQuery = case _ of
@@ -164,7 +170,7 @@ cubes =
           Other a -> 
             pure (Just a)
 
-     
+-- function to change the velocity of the cube along a given axis , can be used for vel++ and vel--      
 incAngVelocity :: Axis -> Cube -> Cube
 incAngVelocity axis c = do 
   let {xa, ya, za} = c.angVel
@@ -173,27 +179,59 @@ incAngVelocity axis c = do
     Y -> c { angVel { ya = ya + accelerateBy } }
     Z -> c { angVel { za = za + accelerateBy } }
 
+reverseDirection :: Cube -> Cube
+reverseDirection c =
+  c { forward = not c.forward }
 
+-- generates the new cube based on the change in rotation and angular velocity, should be called every frame 
+--tick :: Cube -> Cube
+--tick c =  do
+  --let angVel = c.angVel
+    --  {vertices, edges} = c.shape
+      --newShape =
+        --{ edges : edges
+        --, vertices: rotateShape vertices (anglePerFrame angVel)
+       -- }
+      --newCube = c
+        --{ angVel = dampenAngVelocity angVel
+        --, shape = newShape
+        --}
+  --newCube
 
 tick :: Cube -> Cube
-tick c =  do
+tick c = do
   let angVel = c.angVel
       {vertices, edges} = c.shape
+
+      directionFactor =
+        if c.forward then 1.0 else -1.0
+
+      frameAngle = anglePerFrame angVel
+
+      directedAngle =
+        { xa: frameAngle.xa * directionFactor
+        , ya: frameAngle.ya * directionFactor
+        , za: frameAngle.za * directionFactor
+        }
+
       newShape =
         { edges : edges
-        , vertices: rotateShape vertices (anglePerFrame angVel)
+        , vertices: rotateShape vertices directedAngle
         }
+
       newCube = c
         { angVel = dampenAngVelocity angVel
         , shape = newShape
         }
+
   newCube
 
-
+-- rotates the entire cube -> dependent on rotate function for rotating individual points
 rotateShape :: Array Point3D -> AngVelocity3D -> Array Point3D
 rotateShape vertices ang =
   map (rotate ang) vertices
 
+-- rotates every individual point based on the rotation axis and angle -> Dependent on rotateInPlane for rotating in 2D plane
 rotate :: AngVelocity3D -> Point3D -> Point3D
 rotate { xa, ya, za } = rotateX xa >>> rotateY ya >>> rotateZ za
   where
@@ -201,10 +239,12 @@ rotate { xa, ya, za } = rotateX xa >>> rotateY ya >>> rotateZ za
     rotateY ang {x,y,z} = let Tuple nx nz = rotateInPlane x z ang in { x:nx, y, z:nz }
     rotateZ ang {x,y,z} = let Tuple nx ny = rotateInPlane x y ang in { x:nx, y:ny, z }
 
+-- takes 2 coordinates of the point and angle of rotation -> Generates a new tuple of new coordinate after rotation
     rotateInPlane :: Number -> Number -> Number -> Tuple Number Number
     rotateInPlane axis1 axis2 ang =
       Tuple (axis1 * cos(ang) - axis2 * sin(ang)) (axis2 * cos(ang) + axis1 * sin(ang))
 
+-- how much to rotate the cube in each frame based on the angular velocity and frame rate
 anglePerFrame :: AngVelocity3D -> Angle3D
 anglePerFrame {xa, ya, za} =
   { xa: xa / frameRate
@@ -212,6 +252,7 @@ anglePerFrame {xa, ya, za} =
   , za: za / frameRate
   }
 
+-- should be used for slowing down the cube rotation over time, dependent on dampenPercent constant
 dampenAngVelocity :: AngVelocity3D -> AngVelocity3D
 dampenAngVelocity {xa, ya, za} =
     { xa: dampen xa
@@ -234,6 +275,7 @@ renderView state = let
         [ renderButton "rotX++" (IncAngVelocity X)
         , renderButton "rotY++" (IncAngVelocity Y)
         , renderButton "rotZ++" (IncAngVelocity Z)
+        , renderButton "Reverse" (Reverse)
         ]
         <>
         [ SE.svg
@@ -257,6 +299,7 @@ renderView state = let
             , y: p.y + viewCenter.y
             }
 
+-- draws the edges and vertices of the cube based on the projected 2D points and edges
         drawCube :: forall m. Array Edge -> Array Point2D -> Array (H.ComponentHTML Action () m)
         drawCube edges vert2Ds =
             drawEdges edges vert2Ds <> drawVertices vert2Ds
@@ -273,11 +316,12 @@ renderView state = let
             in
             fromMaybe default maybePoint
 
+-- draws the vertices of the cube based on the projected 2D points
         drawVertices :: forall m. Array Point2D -> Array (H.ComponentHTML Action () m)
         drawVertices vert2Ds =
             mapWithIndex drawVertex vert2Ds
 
-
+-- draws a line between 2 points in 2D space, used for drawing the edges of the cube
         drawLine :: forall m. Point2D -> Point2D -> H.ComponentHTML Action () m
         drawLine a b =
             SE.line 
