@@ -91,16 +91,16 @@ tenDegInRad :: Angle
 tenDegInRad = oneDegInRad * 10.0
 
 accelerateBy :: Number
-accelerateBy = oneDegInRad * 50.0
+accelerateBy = oneDegInRad * 500.0
 
 speedIncFactor :: Number
-speedIncFactor = 1.2
+speedIncFactor = 10.0
 
 speedDecFactor :: Number
 speedDecFactor = 0.8
 
 dampenPercent :: Number
-dampenPercent = 1.0 - (0.1/frameRate)-- Dampening disabled to maintain continuous rotation.
+dampenPercent = 1.0 - (0.9/frameRate)-- Dampening disabled to maintain continuous rotation.
 -- Previous formula (1.0 - 0.9 / frameRate) 
 
 initCube :: Cube
