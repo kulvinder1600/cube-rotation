@@ -3,7 +3,7 @@ module Cube where
 import Prelude
 
 import Data.Tuple
-import Data.Array (mapWithIndex, (!!))
+import Data.Array (mapWithIndex, (!!), snoc, dropEnd, length, modifyAt)
 import Data.Maybe (Maybe(..), fromMaybe)
 
 import Halogen as H
@@ -53,12 +53,20 @@ type Cube =
   { shape :: Shape
   , angVel :: AngVelocity3D
   , forward :: Boolean
+  , activeAxis :: Maybe Axis -- Per-cube axis override; Nothing enables all axes.
   }
 
 data Axis = X | Y | Z
 
 -- Model / State
-type State = Cube
+-- changed state from Cube to Array Cube to allow for multiple cubes to be rendered and manipulated at once
+-- Problem 3: keep the cube array together with the last selected global axis.
+-- Each cube stores its own active axis so local controls can override a global command.
+-- Nothing initially preserves the original rotation along all three axes.
+type State =
+  { cubes :: Array Cube
+  , activeAxis :: Maybe Axis
+  }
 
 -- Values
 
@@ -92,7 +100,8 @@ speedDecFactor :: Number
 speedDecFactor = 0.8
 
 dampenPercent :: Number
-dampenPercent = 1.0 - (0.9 / frameRate) -- 10% per second
+dampenPercent = 1.0 - (0.1/frameRate)-- Dampening disabled to maintain continuous rotation.
+-- Previous formula (1.0 - 0.9 / frameRate) 
 
 initCube :: Cube
 initCube =
@@ -128,16 +137,23 @@ initCube =
       , za: tenDegInRad
       }
   , forward: true
+  , activeAxis: Nothing
   }
 
 data Query a = Tick a | Other a
 
 -- Events
+--Added indexing of cube to target specific cube for manipulation
+-- Addcube and RemoveCube are global actions that affect the entire state of cubes so no Int is needed for them
 data Action
-  = IncAngVelocity Axis
-  | IncSpeed
-  | DecSpeed
-  | Reverse
+  = IncAngVelocity Int Axis
+  | IncSpeed Int
+  | DecSpeed Int
+  | Reverse Int
+  | AddCube
+  | RemoveCube
+  -- Global axis selection applies to every cube, so no index is required.
+  | RotateAll Axis
 
 -- Should be the function to render the cube 
 cubes :: forall query input output m. H.Component Query input output m
@@ -153,39 +169,73 @@ cubes =
         }
     where
         initialState :: State
-        initialState = initCube
+        initialState = { cubes: [initCube], activeAxis: Nothing }
+        -- assigned initialState an array of cubes
 
         render :: forall m. State -> H.ComponentHTML Action () m
         render = renderView
 
-        runFunction :: _ -> H.HalogenM State Action () output m Unit
-        runFunction fn = do
-          _ <- H.modify fn
-          pure unit
+        -- Applies a local action to the cube at the given index
+        --Earlier Runfunction used to apply the action to the given cube, but since there are multiple cubes now,we need to identify
+        -- the particular cube to apply the action to, hence the index is passed as an argument to runFunction
+        runFunction :: Int -> (Cube -> Cube) -> H.HalogenM State Action () output m Unit
+        runFunction index fn = do
+          H.modify_ (\state -> state { cubes = fromMaybe state.cubes (modifyAt index fn state.cubes) })
+
+        -- handleAction is passed index in case of local cube event and no index in case of global event, 
+        --so that the action can be applied to the entire state
 
         handleAction :: Action -> H.HalogenM State Action () output m Unit
         handleAction query = case query of
-            IncAngVelocity axis -> runFunction  (\c -> incAngVelocity axis c)
-            IncSpeed -> runFunction  (\c -> incSpeed c)
-            DecSpeed -> runFunction  (\c -> decSpeed c)
-            Reverse -> H.modify_ reverseCube
-
+            IncAngVelocity index axis -> runFunction index (\c -> incAngVelocity axis c)
+            IncSpeed index -> runFunction index incSpeed
+            DecSpeed index -> runFunction index decSpeed
+            Reverse index -> runFunction index reverseCube
+            AddCube -> H.modify_ addCube
+            RemoveCube -> H.modify_ removeCube
+            -- Select the axis for every cube and initiate rotation without local input.
+            -- Preserve direction and any velocity already above the starting minimum.
+            RotateAll axis ->
+             H.modify_ (\state ->
+              state
+               { activeAxis = Just axis
+               , cubes = map (startRotation axis) state.cubes
+               })
         handleQuery :: forall m a message. Query a -> H.HalogenM State Action () message m (Maybe a)
         handleQuery = case _ of
           Tick a -> do
-            _ <- H.modify (\c -> tick c)
+            -- Every frame uses each cube's own active axis, velocity and direction.
+            _ <- H.modify (\state -> state { cubes = map tick state.cubes })
             pure (Just a)
           Other a -> 
             pure (Just a)
 
+-- Adds a new cube to the existing array of cubes
+addCube :: State -> State
+addCube state =
+  -- A new cube follows the last global command, if one has been issued.
+  let newCube = case state.activeAxis of
+        Nothing -> initCube
+        Just axis -> startRotation axis initCube
+  in state { cubes = snoc state.cubes newCube }
+
+-- Removes the last cube while retaining at least one cube
+removeCube :: State -> State
+removeCube state =
+  if length state.cubes > 1 then
+    state { cubes = dropEnd 1 state.cubes }
+  else
+    state
+
 -- function to change the velocity of the cube along a given axis
+-- Restore three-axis rotation for this cube only, so local controls remain visible.
 incAngVelocity :: Axis -> Cube -> Cube
 incAngVelocity axis c = do
   let {xa, ya, za} = c.angVel
   case axis of
-    X -> c { angVel { xa = xa + accelerateBy } }
-    Y -> c { angVel { ya = ya + accelerateBy } }
-    Z -> c { angVel { za = za + accelerateBy } }
+    X -> c { activeAxis = Nothing, angVel { xa = xa + accelerateBy } }
+    Y -> c { activeAxis = Nothing, angVel { ya = ya + accelerateBy } }
+    Z -> c { activeAxis = Nothing, angVel { za = za + accelerateBy } }
 
 -- increases the overall speed while preserving the relative velocities of all three axes
 incSpeed :: Cube -> Cube
@@ -209,6 +259,19 @@ decSpeed c = do
         }
     }
 
+-- Initiates rotation along the selected axis and stores that axis on the cube
+-- Provides a minimum angular velocity to ensure visible rotation
+-- Preserves higher existing velocities and individual direction
+
+startRotation :: Axis -> Cube -> Cube
+startRotation axis c = do
+  let {xa, ya, za} = c.angVel
+
+  case axis of
+    X -> c { activeAxis = Just X, angVel { xa = max xa accelerateBy } }
+    Y -> c { activeAxis = Just Y, angVel { ya = max ya accelerateBy } }
+    Z -> c { activeAxis = Just Z, angVel { za = max za accelerateBy } }
+
 reverseCube :: Cube -> Cube
 reverseCube c =
   c { forward = not c.forward }
@@ -228,6 +291,7 @@ reverseCube c =
         --}
   --newCube
 
+-- Problem 3: each cube determines which rotation angles are applied each frame.
 tick :: Cube -> Cube
 tick c = do
   let angVel = c.angVel
@@ -244,9 +308,17 @@ tick c = do
         , za: frameAngle.za * direction
         }
 
+      -- Set the other two angles to zero when a global axis is selected.
+      -- Nothing keeps the original three-axis rotation behaviour.
+      selectedAngle = case c.activeAxis of
+        Nothing -> directedAngle
+        Just X -> { xa: directedAngle.xa, ya: 0.0, za: 0.0 }
+        Just Y -> { xa: 0.0, ya: directedAngle.ya, za: 0.0 }
+        Just Z -> { xa: 0.0, ya: 0.0, za: directedAngle.za }
+
       newShape =
         { edges : edges
-        , vertices: rotateShape vertices directedAngle
+        , vertices: rotateShape vertices selectedAngle
         }
 
       newCube = c
@@ -294,25 +366,54 @@ dampenAngVelocity {xa, ya, za} =
     dampen ang = ang * dampenPercent -- Basics.max 0 (ang-drpf)
 
 ---------------------------------------------------------------------------------------
+-- Renders all the cubes present in the state
+renderView :: forall m. State -> H.ComponentHTML Action () m
+renderView state =
+  HH.div []
+    ( [ HH.div []
+          [ HH.h3 [] [ HH.text "Global rotation controls" ]
+          , HH.button [ HE.onClick (\_ -> RotateAll X) ] [ HH.text "Rotate X" ]
+          , HH.button [ HE.onClick (\_ -> RotateAll Y) ] [ HH.text "Rotate Y" ]
+          , HH.button [ HE.onClick (\_ -> RotateAll Z) ] [ HH.text "Rotate Z" ]
+          , HH.p [] [ HH.text ("" <> axisLabel state.activeAxis) ]
+          ]
+      ] <> mapWithIndex renderCube state.cubes
+    )
+  where
+    -- Display the last global command; individual cubes may override it.
+    axisLabel :: Maybe Axis -> String
+    axisLabel = case _ of
+      Nothing -> "All axes"
+      Just X -> "X"
+      Just Y -> "Y"
+      Just Z -> "Z"
 
-renderView :: forall m. Cube -> H.ComponentHTML Action () m
-renderView state = let
+
+-- Renders an individual cube with local and global controls
+renderCube :: forall m. Int -> Cube -> H.ComponentHTML Action () m
+renderCube index state = let
         {vertices, edges} = state.shape
         vert2Ds = map project vertices
     in
         HH.div [] $
-        [ renderButton "rotX++" (IncAngVelocity X)
-        , renderButton "rotY++" (IncAngVelocity Y)
-        , renderButton "rotZ++" (IncAngVelocity Z)
-        , renderButton "Reverse" Reverse
-        , renderButton "speed++" IncSpeed
-        , renderButton "speed--" DecSpeed
+        [ HH.h3 []
+            [ HH.text ("") ]
+
+        -- Local acceleration restores independent three-axis rotation for this cube.
+        , renderButton "rotX++" (IncAngVelocity index X)
+        , renderButton "rotY++" (IncAngVelocity index Y)
+        , renderButton "rotZ++" (IncAngVelocity index Z)
+        , renderButton "Reverse" (Reverse index)
+        , renderButton "speed++" (IncSpeed index)
+        , renderButton "speed--" (DecSpeed index)
+        , renderButton "Add Cube" AddCube
+        , renderButton "Remove Cube" RemoveCube
         ]
         <>
         [ SE.svg
             [ SA.viewBox 0.0 0.0 viewBoxSize viewBoxSize ]
             [ SE.g []
-            (drawCube edges vert2Ds)
+                (drawCube edges vert2Ds)
             ]
         ]
     where
